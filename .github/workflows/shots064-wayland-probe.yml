@@ -69,6 +69,8 @@ jobs:
           - { name: "2 displays", monitors: "1920x1080 1920x1080", fallback: "" }
           - { name: "2 displays, different sizes", monitors: "1920x1080 2560x1440", fallback: "" }
           - { name: "2 displays, no portal app id", monitors: "1920x1080 1920x1080", fallback: "1" }
+          - { name: "URL prompt, link from a terminal", monitors: "1920x1080", fallback: "", scenario: url-prompt, token: none }
+          - { name: "URL prompt, link from a launcher", monitors: "1920x1080", fallback: "", scenario: url-prompt, token: shell }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -83,11 +85,11 @@ jobs:
         env:
           DEV_BIN: ${{ runner.temp }}/build/cap-gpui
           DEV_LIBS: ${{ runner.temp }}/build/libs
-          SCENARIO: wayland-shots
+          SCENARIO: ${{ matrix.case.scenario || 'wayland-shots' }}
         run: |
           sudo -E timeout 30m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=${{ matrix.case.monitors }}" \
-            "PORTAL_FALLBACK=${{ matrix.case.fallback }}" || true
+            "PORTAL_FALLBACK=${{ matrix.case.fallback }}" "URL_TOKEN=${{ matrix.case.token }}" || true
           cat "$RUNNER_TEMP/out/result.txt" || true
           tail -60 "$RUNNER_TEMP/out/actions.log" || true
       - uses: actions/upload-artifact@v4
