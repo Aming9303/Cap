@@ -85,7 +85,7 @@ jobs:
           DEV_LIBS: ${{ runner.temp }}/build/libs
           SCENARIO: wayland-shots
         run: |
-          sudo -E bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
+          sudo -E timeout 30m bash scripts/linux-desktop-harness/run-desktop.sh gnome "$RUNNER_TEMP/cap.deb" \
             "$RUNNER_TEMP/out" GNOME_UNSAFE=1 "VIRTUAL_MONITORS=${{ matrix.case.monitors }}" \
             "PORTAL_FALLBACK=${{ matrix.case.fallback }}" || true
           cat "$RUNNER_TEMP/out/result.txt" || true
@@ -126,7 +126,7 @@ jobs:
         env:
           SCENARIO: wayland-shots
         run: |
-          sudo -E env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
+          sudo -E timeout 30m env DEV_BIN="$RUNNER_TEMP/build/cap-gpui" DEV_LIBS="$RUNNER_TEMP/build/libs" \
             bash scripts/linux-desktop-harness/run-desktop.sh kde "$RUNNER_TEMP/build/cap-gpui" \
             "$RUNNER_TEMP/out" "KDE_OUTPUTS=${{ matrix.outputs }}" \
             VK_LOADER_LAYERS_DISABLE=VK_LAYER_MESA_device_select || true
