@@ -143,6 +143,24 @@ pub fn desktop_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
     mac::desktop_bgra(display)
 }
 
+/// [`capture_display_bgra`] leaving out the windows numbered in `excluded`
+/// (macOS), whatever the shared list says by the time the grab runs.
+pub async fn capture_display_bgra_excluding(
+    display: DisplayId,
+    excluded: Vec<u32>,
+    cx: &mut AsyncApp,
+) -> Option<image::RgbaImage> {
+    #[cfg(target_os = "macos")]
+    {
+        capture_with(cx, move || mac::display_bgra_with(&display, &excluded)).await
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = excluded;
+        capture_display_bgra(display, cx).await
+    }
+}
+
 pub async fn capture_display_bgra(
     display: DisplayId,
     cx: &mut AsyncApp,
@@ -162,9 +180,16 @@ pub async fn capture_display_bgra(
 /// that order already; elsewhere the shared screenshot path is RGB.
 #[cfg(target_os = "macos")]
 async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::RgbaImage> {
-    let captured = cx
-        .background_executor()
-        .spawn(async move { mac::display_bgra(&display) });
+    capture_with(cx, move || mac::display_bgra(&display)).await
+}
+
+/// `grab` on a background thread, given up on after [`TIMEOUT`].
+#[cfg(target_os = "macos")]
+async fn capture_with(
+    cx: &mut AsyncApp,
+    grab: impl FnOnce() -> Option<image::RgbaImage> + Send + 'static,
+) -> Option<image::RgbaImage> {
+    let captured = cx.background_executor().spawn(async move { grab() });
     let timeout = cx.background_executor().timer(TIMEOUT);
     match futures_util::future::select(std::pin::pin!(captured), std::pin::pin!(timeout)).await {
         futures_util::future::Either::Left((image, _)) => image,
@@ -241,9 +266,13 @@ mod mac {
     /// While [`super::exclude_from_grabs`] names windows, the display is put
     /// together from every other on-screen window instead.
     pub fn display_bgra(display: &DisplayId) -> Option<image::RgbaImage> {
-        let excluded = super::excluded_windows();
+        display_bgra_with(display, &super::excluded_windows())
+    }
+
+    /// [`display_bgra`] with the windows to leave out given.
+    pub fn display_bgra_with(display: &DisplayId, excluded: &[u32]) -> Option<image::RgbaImage> {
         if !excluded.is_empty() {
-            return display_bgra_without(display, &excluded);
+            return display_bgra_without(display, excluded);
         }
         let display = scap_targets::Display::from_id(display)?;
         let image = unsafe { CGDisplayCreateImage(display.raw_handle().inner().id) };
@@ -443,6 +472,12 @@ pub fn exclude_from_grabs(windows: Vec<u32>) {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn excluded_windows() -> Vec<u32> {
     EXCLUDED.lock().map(|excluded| excluded.clone()).unwrap_or_default()
+}
+
+/// The windows the grabs leave out right now, for a grab that may run after
+/// the list is cleared.
+pub fn excluded_now() -> Vec<u32> {
+    excluded_windows()
 }
 
 /// Whether a capture of `size` pixels can stand in for an overlay drawn at

@@ -405,6 +405,9 @@ struct CaptureState {
     /// Bumped when a picker closes: work started for it is dropped.
     generation: u64,
     freezing: bool,
+    /// Set while a Freeze-off picker that opened at once waits for its
+    /// opening still ([`opening_backdrop_pending`]).
+    backdrop_pending: Option<Instant>,
     /// Set once a freeze was tried for this picker, frames or not: a failed
     /// grab opens the live picker instead of trying again.
     freeze_tried: bool,
@@ -464,6 +467,20 @@ pub fn opening_backdrop(display: &DisplayId, cx: &App) -> Option<Arc<RenderImage
         .cloned()
 }
 
+/// The longest a Freeze-off picker that opened at once draws nothing while
+/// its opening still is grabbed. The grab takes 15-50 ms; past this the
+/// picker draws, and its glass takes a capture of its own.
+pub const OPENING_BACKDROP_WAIT: Duration = Duration::from_millis(150);
+
+/// Whether a Freeze-off picker is still waiting for its opening still: until
+/// then its overlays draw nothing, so the first frame anyone sees (a screen
+/// recorder too) has its glass and magnifier.
+pub fn opening_backdrop_pending(cx: &App) -> bool {
+    cx.try_global::<CaptureState>()
+        .and_then(|state| state.backdrop_pending)
+        .is_some_and(|since| since.elapsed() < OPENING_BACKDROP_WAIT)
+}
+
 pub fn armed_timer(cx: &App) -> Option<u32> {
     cx.try_global::<CaptureState>()?.timer
 }
@@ -505,6 +522,7 @@ pub fn picker_closed(cx: &mut App) {
     current.window_stacks_pending = false;
     current.generation = current.generation.wrapping_add(1);
     current.freeze_tried = false;
+    current.backdrop_pending = None;
     current.timer = None;
     current.countdown = None;
 }
@@ -658,6 +676,30 @@ pub fn freeze_first(
         state(cx).freezing = false;
         return false;
     }
+    // Freeze off on macOS: the picker opens now and draws nothing until the
+    // still lands, so the grab runs alongside the overlays opening rather
+    // than before them. The overlays add nothing to it while they draw
+    // nothing; Cap's own windows are left out by the list taken now (the
+    // shared one is cleared as the picker opens).
+    let open_first = cfg!(target_os = "macos") && grab == OpeningGrab::Backdrop;
+    let excluded = crate::overlay_backdrop::excluded_now();
+    let generation = state(cx).generation;
+    if open_first {
+        let current = state(cx);
+        current.freezing = false;
+        current.backdrop_pending = Some(Instant::now());
+        // Past the wait the picker draws whatever has landed.
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(OPENING_BACKDROP_WAIT).await;
+            cx.update(|cx| {
+                if state(cx).generation == generation && state(cx).backdrop_pending.is_some() {
+                    tracing::info!("opening still is late; the picker draws without it");
+                    crate::app_windows::refresh_target_overlays(cx);
+                }
+            });
+        })
+        .detach();
+    }
     let displays = scap_targets::Display::list();
     let started = Instant::now();
     cx.spawn(async move |cx| {
@@ -698,8 +740,17 @@ pub fn freeze_first(
         let mut frozen = HashMap::new();
         for display in displays {
             let id = display.id();
-            if let Some(image) = crate::overlay_backdrop::capture_display_bgra(id.clone(), cx).await
-            {
+            let image = if open_first {
+                crate::overlay_backdrop::capture_display_bgra_excluding(
+                    id.clone(),
+                    excluded.clone(),
+                    cx,
+                )
+                .await
+            } else {
+                crate::overlay_backdrop::capture_display_bgra(id.clone(), cx).await
+            };
+            if let Some(image) = image {
                 frozen.insert(id.to_string(), still_image(image));
             }
         }
@@ -716,6 +767,18 @@ pub fn freeze_first(
                 elapsed_ms,
                 "screen grabbed for the screenshot picker's glass"
             ),
+        }
+        if open_first {
+            cx.update(|cx| {
+                let current = state(cx);
+                if current.generation != generation {
+                    return;
+                }
+                current.backdrop = frozen;
+                current.backdrop_pending = None;
+                crate::app_windows::refresh_target_overlays(cx);
+            });
+            return;
         }
         #[cfg(target_os = "macos")]
         let shown = frozen.clone();
@@ -746,7 +809,7 @@ pub fn freeze_first(
         }
     })
     .detach();
-    true
+    !open_first
 }
 
 /// Start the self-timer over the picker: the overlays stop taking clicks

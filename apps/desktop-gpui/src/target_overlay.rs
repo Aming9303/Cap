@@ -2093,6 +2093,9 @@ impl OverlayWindow {
         }
         // The still grabbed as the picker opened, before any capture of its
         // own: taking one hides the overlay from screen captures meanwhile.
+        if !self.backdrop.has_image() && crate::capture_overlay::opening_backdrop_pending(cx) {
+            return;
+        }
         if !self.backdrop.has_image()
             && let Some(opening) = crate::capture_overlay::opening_backdrop(&self.display_id, cx)
         {
@@ -2382,6 +2385,21 @@ impl Render for OverlayWindow {
                         countdown.started.elapsed(),
                     ))
                 })
+                .into_any_element();
+        }
+        // A Freeze-off picker opens before its still is grabbed and draws
+        // nothing until it lands (a frame or two), so no frame shows its
+        // glass or magnifier without it. Escape still closes it.
+        if crate::capture_overlay::opening_backdrop_pending(cx) && self.frozen_frame(cx).is_none() {
+            return div()
+                .id("overlay-opening-root")
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        this.dismiss(cx);
+                    }
+                }))
+                .size_full()
                 .into_any_element();
         }
         self.sync_appearance(window, cx);
