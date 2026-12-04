@@ -1,0 +1,80 @@
+diff --git a/crates/gpui_windows/src/events.rs b/crates/gpui_windows/src/events.rs
+index 44f5505..aae380d 100644
+--- a/crates/gpui_windows/src/events.rs
++++ b/crates/gpui_windows/src/events.rs
+@@ -39,6 +39,9 @@ impl WindowsWindowInner {
+         wparam: WPARAM,
+         lparam: LPARAM,
+     ) -> LRESULT {
++        if pointer_trace_enabled() {
++            trace_pointer_msg(handle, msg, wparam, lparam, self.state.scale_factor.get());
++        }
+         let handled = match msg {
+             // eagerly activate the window, so calls to `active_window` will work correctly
+             WM_MOUSEACTIVATE => {
+@@ -1773,3 +1776,65 @@ mod tests {
+         assert_eq!(custom_frame_insets(16, 192, 0), (16, 0));
+     }
+ }
++
++
++fn pointer_trace_enabled() -> bool {
++    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ENABLED.get_or_init(|| std::env::var_os("CAP_GPUI_TRACE_POINTER").is_some())
++}
++
++fn trace_pointer_msg(handle: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, scale: f32) {
++    let name = match msg {
++        WM_MOUSEMOVE => "MOUSEMOVE",
++        WM_LBUTTONDOWN => "LBUTTONDOWN",
++        WM_LBUTTONUP => "LBUTTONUP",
++        WM_NCLBUTTONDOWN => "NCLBUTTONDOWN",
++        WM_NCLBUTTONUP => "NCLBUTTONUP",
++        WM_NCMOUSEMOVE => "NCMOUSEMOVE",
++        WM_CAPTURECHANGED => "CAPTURECHANGED",
++        WM_MOUSEACTIVATE => "MOUSEACTIVATE",
++        WM_ACTIVATE => "ACTIVATE",
++        WM_MOUSELEAVE => "MOUSELEAVE",
++        WM_DPICHANGED => "DPICHANGED",
++        WM_WINDOWPOSCHANGED => "WINDOWPOSCHANGED",
++        _ => return,
++    };
++    let mut cursor = POINT::default();
++    let mut rect = RECT::default();
++    let capture = unsafe {
++        let _ = windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut cursor);
++        let _ = windows::Win32::UI::WindowsAndMessaging::GetWindowRect(handle, &mut rect);
++        windows::Win32::UI::Input::KeyboardAndMouse::GetCapture()
++    };
++    let line = format!(
++        "pointer-trace t={:?} {name} hwnd={:?} lparam=({}, {}) wparam={:#x} scale={scale} cursor=({}, {}) rect=({}, {}, {}, {}) capture={:?}",
++        trace_clock(),
++        handle.0,
++        lparam.signed_loword(),
++        lparam.signed_hiword(),
++        wparam.0,
++        cursor.x,
++        cursor.y,
++        rect.left,
++        rect.top,
++        rect.right,
++        rect.bottom,
++        capture.0,
++    );
++    // Kept in memory and written out only once a release has been handled, so
++    // the trace itself does not slow the messages it watches.
++    let mut buffer = TRACE_BUFFER.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
++    buffer.push(line);
++    if msg == WM_CAPTURECHANGED || msg == WM_LBUTTONUP && capture.0.is_null() || !buffer.is_empty() {
++        for line in buffer.drain(..) {
++            log::info!("{line}");
++        }
++    }
++}
++
++static TRACE_BUFFER: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
++
++fn trace_clock() -> std::time::Duration {
++    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
++    START.get_or_init(std::time::Instant::now).elapsed()
++}
