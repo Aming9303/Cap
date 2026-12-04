@@ -1,0 +1,42 @@
+name: Upload Health Native Validation
+
+on:
+  push:
+    branches: [validation/gpui-upload-health-73]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upload-health-native-validation
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Configure long paths
+        run: git config --global core.longpaths true
+      - name: Prepare native dependencies
+        run: node scripts/setup.js
+      - name: Prepare pinned GPUI
+        shell: bash
+        run: ./scripts/prepare-gpui-dependency.sh
+      - name: Test isolated production core
+        run: cargo test --locked --manifest-path apps/desktop-gpui/upload-health-check/Cargo.toml
+      - name: Check native desktop integration
+        run: cargo check --locked --manifest-path apps/desktop-gpui/Cargo.toml --target x86_64-pc-windows-msvc --bin cap-gpui
