@@ -1,0 +1,31 @@
+name: Windows Print Screen probe
+on:
+  push:
+    branches:
+      - "shots064-probe/win-psprobe*"
+permissions:
+  contents: read
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber | Format-List
+          "value: " + (Get-ItemProperty "HKCU:\Control Panel\Keyboard" -Name PrintScreenKeyForSnippingEnabled -ErrorAction SilentlyContinue).PrintScreenKeyForSnippingEnabled
+          Get-AppxPackage -AllUsers *ScreenSketch* -ErrorAction SilentlyContinue | Select-Object Name, Version | Format-List
+          Get-Command SnippingTool.exe -ErrorAction SilentlyContinue | Select-Object Source
+          Add-Type @"
+          using System; using System.Runtime.InteropServices;
+          public static class K { [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e); }
+          "@
+          $before = Get-Process | Select-Object -ExpandProperty Name
+          [K]::keybd_event(0x2C, 0, 0, [UIntPtr]::Zero); Start-Sleep -Milliseconds 50; [K]::keybd_event(0x2C, 0, 2, [UIntPtr]::Zero)
+          Start-Sleep 4
+          $after = Get-Process | Select-Object -ExpandProperty Name
+          "new processes after Print Screen: " + (($after | Where-Object { $before -notcontains $_ }) -join ', ')
