@@ -1,0 +1,197 @@
+# Windows feature proof for the windows-features screenshot branch (scratch, never merged).
+# Pushed to shots064-probe/win-features-<n> only. Builds the branch code and BASE_SHA in ONE job on
+# one machine, then runs feat.ps1 (+ core.ps1 when CORE=1) against both.
+name: Windows screenshot features e2e
+
+on:
+  push:
+    branches:
+      - "shots064-probe/win-features*"
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    name: Windows e2e
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      TARGET: x86_64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Config
+        shell: bash
+        run: |
+          grep -E '^[A-Z_]+=' win-e2e/ci.env | tee -a "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/h" && cp -r win-e2e/. "$RUNNER_TEMP/h/"
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: ./.github/actions/setup-rust-cache
+        with:
+          target: x86_64-pc-windows-msvc
+          prefix-key: v1-rust-gpui
+          save-cache: "false"
+          workspaces: apps/desktop-gpui -> target
+      - name: Run setup
+        shell: bash
+        run: node scripts/setup.js
+        env:
+          RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      - name: Build head
+        shell: bash
+        run: |
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target $TARGET --bin cap-gpui
+          mkdir -p "$RUNNER_TEMP/bin/head" && cp apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe "$RUNNER_TEMP/bin/head/"
+          git rev-parse HEAD~1 | tee "$RUNNER_TEMP/bin/head/sha.txt"
+      - name: Bundle head for a test box
+        if: env.BUNDLE == '1'
+        shell: pwsh
+        run: |
+          $b = "$env:RUNNER_TEMP\bundle"; New-Item -ItemType Directory -Force -Path "$b\bin", "$b\hlsl" | Out-Null
+          Copy-Item "apps\desktop-gpui\target\$env:TARGET\debug\cap-gpui.exe" "$b\bin\"
+          Get-ChildItem "target\debug" -Filter *.dll -ErrorAction SilentlyContinue | Copy-Item -Destination "$b\bin\"
+          Get-ChildItem "apps\desktop-gpui\target\$env:TARGET\debug" -Filter *.dll -ErrorAction SilentlyContinue | Copy-Item -Destination "$b\bin\"
+          $z = Resolve-Path "..\zed-cap\crates\gpui_windows\src"
+          Get-ChildItem $z -Filter *.hlsl | Copy-Item -Destination "$b\hlsl\"
+          "$z" | Set-Content "$b\hlsl\path.txt"
+          Get-ChildItem -Recurse $b | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300
+      - uses: actions/upload-artifact@v4
+        if: env.BUNDLE == '1'
+        with:
+          name: win-app-head
+          path: ${{ runner.temp }}/bundle
+          retention-days: 3
+      - name: Build base
+        if: env.BASE_SHA != ''
+        shell: bash
+        run: |
+          git checkout --force -q "$BASE_SHA"
+          node scripts/sync-desktop-versions.mjs
+          ./scripts/prepare-gpui-dependency.sh
+          cargo +1.95.0 build --manifest-path apps/desktop-gpui/Cargo.toml --locked --target $TARGET --bin cap-gpui
+          mkdir -p "$RUNNER_TEMP/bin/base" && cp apps/desktop-gpui/target/$TARGET/debug/cap-gpui.exe "$RUNNER_TEMP/bin/base/"
+      - name: Bundle base for a test box
+        if: env.BUNDLE == '1' && env.BASE_SHA != ''
+        shell: pwsh
+        run: |
+          $b = "$env:RUNNER_TEMP\bundle-base"; New-Item -ItemType Directory -Force -Path "$b\bin", "$b\hlsl" | Out-Null
+          Copy-Item "apps\desktop-gpui\target\$env:TARGET\debug\cap-gpui.exe" "$b\bin\"
+          Get-ChildItem "target\debug" -Filter *.dll -ErrorAction SilentlyContinue | Copy-Item -Destination "$b\bin\"
+          Get-ChildItem "apps\desktop-gpui\target\$env:TARGET\debug" -Filter *.dll -ErrorAction SilentlyContinue | Copy-Item -Destination "$b\bin\"
+          $z = Resolve-Path "..\zed-cap\crates\gpui_windows\src"
+          Get-ChildItem $z -Filter *.hlsl | Copy-Item -Destination "$b\hlsl\"
+          "$z" | Set-Content "$b\hlsl\path.txt"
+      - uses: actions/upload-artifact@v4
+        if: env.BUNDLE == '1' && env.BASE_SHA != ''
+        with:
+          name: win-app-base
+          path: ${{ runner.temp }}/bundle-base
+          retention-days: 3
+      - name: Display and tools
+        shell: pwsh
+        run: |
+          Set-DisplayResolution -Width 1920 -Height 1080 -Force
+          python -m pip install --quiet pillow qrcode
+          Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber
+      - name: Second display (150%, left of the primary)
+        if: contains(env.STEPS, 'multi') || contains(env.STEPS, 'fastdrag')
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\h\rig\rig.ps1" -Out "$env:RUNNER_TEMP\out\rig" -Scale 150 -Side left
+      - name: Feature steps
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:PATH"
+          $h = "$env:RUNNER_TEMP\h\e2e"
+          foreach ($v in @("base", "head")) {
+            $bin = "$env:RUNNER_TEMP\bin\$v\cap-gpui.exe"
+            if (-not (Test-Path $bin)) { continue }
+            & $h\feat.ps1 -Bin $bin -Out "$env:RUNNER_TEMP\out\feat-$v" -Steps $env:STEPS -Label $v
+          }
+      - name: Core regression steps
+        if: env.CORE == '1'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:PATH"
+          $h = "$env:RUNNER_TEMP\h\e2e"
+          foreach ($v in @("base", "head")) {
+            $bin = "$env:RUNNER_TEMP\bin\$v\cap-gpui.exe"
+            if (-not (Test-Path $bin)) { continue }
+            & $h\core.ps1 -Bin $bin -Out "$env:RUNNER_TEMP\out\core-$v"
+          }
+      - name: Summary
+        if: always()
+        shell: pwsh
+        run: Get-ChildItem "$env:RUNNER_TEMP\out" -Recurse -Include feat.tsv, e2e.tsv | ForEach-Object { "== $($_.FullName)"; Get-Content $_ }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: win-features-e2e
+          path: |
+            ${{ runner.temp }}/out/**/*.tsv
+            ${{ runner.temp }}/out/**/*.png
+            ${{ runner.temp }}/out/**/*.log
+            ${{ runner.temp }}/out/**/*.err
+            !${{ runner.temp }}/out/**/profile/**
+          retention-days: 7
+
+  box:
+    name: Bundle on ${{ matrix.os }}
+    needs: e2e
+    if: always() && needs.e2e.result != 'skipped'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: win-e2e
+      - name: Config
+        shell: bash
+        run: grep -E '^[A-Z_]+=' win-e2e/ci.env | tee -a "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        if: env.BOX_STEPS != ''
+        with:
+          name: win-app-head
+          path: ${{ runner.temp }}/app
+      - name: Shaders where the debug build looks for them
+        if: env.BOX_STEPS != ''
+        shell: pwsh
+        run: |
+          $want = (Get-Content "$env:RUNNER_TEMP\app\hlsl\path.txt").Trim()
+          $drive = $want.Substring(0, 2)
+          if (-not (Test-Path "$drive\")) { New-Item -ItemType Directory -Force -Path C:\dfake | Out-Null; subst $drive C:\dfake }
+          New-Item -ItemType Directory -Force -Path $want | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\app\hlsl\*.hlsl" $want
+          Get-ChildItem $want | Select-Object FullName | Format-Table -AutoSize | Out-String -Width 300
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber, OSArchitecture | Format-List
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Stop } catch { "display resolution unchanged: $_" }
+          python -m pip install --quiet pillow qrcode
+      - name: Box steps
+        if: env.BOX_STEPS != ''
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:RUNNER_TEMP\app\bin;$env:PATH"
+          & win-e2e/e2e/feat.ps1 -Bin "$env:RUNNER_TEMP\app\bin\cap-gpui.exe" -Out "$env:RUNNER_TEMP\out\box" -Steps $env:BOX_STEPS -Label "head"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: box-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/out/**/*.tsv
+            ${{ runner.temp }}/out/**/*.png
+            ${{ runner.temp }}/out/**/*.log
+            ${{ runner.temp }}/out/**/*.err
+            !${{ runner.temp }}/out/**/profile/**
+          retention-days: 7
