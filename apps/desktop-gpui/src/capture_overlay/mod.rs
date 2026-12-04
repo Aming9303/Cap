@@ -661,6 +661,7 @@ pub fn freeze_first(
     let displays = scap_targets::Display::list();
     let started = Instant::now();
     cx.spawn(async move |cx| {
+        cx.update(|cx| entry_mark("grab task running", cx));
         if let Some(covered) = covered {
             let deadline = Instant::now() + crate::desktop_icons::COVER_TIMEOUT;
             while matches!(covered.try_recv(), Err(flume::TryRecvError::Empty))
@@ -700,6 +701,7 @@ pub fn freeze_first(
             let id = display.id();
             if let Some(image) = crate::overlay_backdrop::capture_display_bgra(id.clone(), cx).await
             {
+                tracing::info!(back_on_main_ms = started.elapsed().as_secs_f64() * 1000., "PROBE grab returned");
                 frozen.insert(id.to_string(), still_image(image));
             }
         }

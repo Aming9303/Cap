@@ -1187,7 +1187,7 @@ fn actions_for(bindings: &[(HotKey, HotkeyAction)], id: u32) -> Vec<HotkeyAction
 /// counterparts. Session methods are no-ops in the wrong phase, matching the
 /// Tauri commands' own early returns.
 fn dispatch(action: HotkeyAction, pressed_at: std::time::Instant, cx: &mut App) {
-    tracing::info!(?action, "global hotkey");
+    tracing::info!(?action, hop_ms = pressed_at.elapsed().as_secs_f64() * 1000., "global hotkey");
     // Another capture asked for during a self-timer countdown: the countdown
     // stops with nothing taken, and the new capture starts as it would once
     // the countdown's overlays and dim are off screen.

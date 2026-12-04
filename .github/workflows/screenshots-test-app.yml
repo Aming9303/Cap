@@ -5,11 +5,10 @@ name: Screenshots test app
 on:
   push:
     branches:
-      - shots064/all
-  workflow_dispatch:
+      - shots064-probe/b-perf-*
 
 concurrency:
-  group: screenshots-test-app
+  group: screenshots-test-app-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

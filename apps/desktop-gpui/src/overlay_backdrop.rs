@@ -162,9 +162,17 @@ pub async fn capture_display_bgra(
 /// that order already; elsewhere the shared screenshot path is RGB.
 #[cfg(target_os = "macos")]
 async fn capture_bgra(display: DisplayId, cx: &mut AsyncApp) -> Option<image::RgbaImage> {
-    let captured = cx
-        .background_executor()
-        .spawn(async move { mac::display_bgra(&display) });
+    let queued = std::time::Instant::now();
+    let captured = cx.background_executor().spawn(async move {
+        let start = std::time::Instant::now();
+        let image = mac::display_bgra(&display);
+        tracing::info!(
+            queued_ms = (start - queued).as_secs_f64() * 1000.,
+            work_ms = start.elapsed().as_secs_f64() * 1000.,
+            "PROBE grab thread"
+        );
+        image
+    });
     let timeout = cx.background_executor().timer(TIMEOUT);
     match futures_util::future::select(std::pin::pin!(captured), std::pin::pin!(timeout)).await {
         futures_util::future::Either::Left((image, _)) => image,
