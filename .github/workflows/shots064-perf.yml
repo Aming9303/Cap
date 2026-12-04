@@ -206,11 +206,54 @@ jobs:
       - name: Reliability loop
         run: |
           . "$RUNNER_TEMP/apps/env.sh"; export WORK="$RUNNER_TEMP/out/reliab-${{ matrix.set.name }}" CHURN=1
-          bash perf-harness/mac/reliab.sh ${{ matrix.set.variant }} ${{ needs.config.outputs.reliab_n }} ${{ matrix.set.modes }}
+          # A set may name several variants ("base all"): each runs its own loop in this one job.
+          for v in ${{ matrix.set.variant }}; do
+            bash perf-harness/mac/reliab.sh $v ${{ needs.config.outputs.reliab_n }} ${{ matrix.set.modes }}
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: perf-mac-reliab-${{ matrix.set.name }}
+          path: |
+            ${{ runner.temp }}/out
+            !${{ runner.temp }}/out/**/profiles/**
+          retention-days: 7
+
+  mac-rapid:
+    needs: [config, base-app]
+    if: contains(needs.config.outputs.jobs, 'rapid')
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: perf-harness
+      - uses: actions/download-artifact@v4
+        with:
+          name: perf-base-app
+          path: ${{ runner.temp }}/z/base
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: cap-screenshots-macos-aarch64-*
+          path: ${{ runner.temp }}/z/all
+          merge-multiple: true
+          run-id: ${{ needs.config.outputs.combined_run }}
+          github-token: ${{ github.token }}
+      - name: Set up
+        run: |
+          sudo pmset -a displaysleep 0 sleep 0 || true
+          caffeinate -dimsu -t 7000 &
+          bash perf-harness/mac/setup.sh "$RUNNER_TEMP/z/base" "$RUNNER_TEMP/z/all" "$RUNNER_TEMP/apps"
+      - name: Rapid Fullscreen, base then head, one job
+        run: |
+          . "$RUNNER_TEMP/apps/env.sh"; export WORK="$RUNNER_TEMP/out/rapid"
+          bash perf-harness/mac/rapid.sh base 1000 0.7
+          bash perf-harness/mac/rapid.sh all 1000 0.7
+          cat "$WORK/rapid.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: perf-mac-rapid
           path: |
             ${{ runner.temp }}/out
             !${{ runner.temp }}/out/**/profiles/**
