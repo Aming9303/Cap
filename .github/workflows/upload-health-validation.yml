@@ -39,4 +39,12 @@ jobs:
       - name: Test isolated production core
         run: cargo test --locked --manifest-path apps/desktop-gpui/upload-health-check/Cargo.toml
       - name: Check native desktop integration
-        run: cargo check --locked --manifest-path apps/desktop-gpui/Cargo.toml --target x86_64-pc-windows-msvc --bin cap-gpui
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: |
+          $clang = Join-Path $env:LIBCLANG_PATH "clang.exe"
+          $library = Join-Path $env:LIBCLANG_PATH "libclang.dll"
+          if (!(Test-Path -LiteralPath $library)) { throw "Standalone libclang missing" }
+          & $clang --version
+          (Get-Item -LiteralPath $library).VersionInfo | Select-Object FileVersion,ProductVersion
+          cargo check --locked --manifest-path apps/desktop-gpui/Cargo.toml --target x86_64-pc-windows-msvc --bin cap-gpui
