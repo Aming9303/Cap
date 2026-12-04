@@ -927,6 +927,7 @@ fn run_capture(
     let global = region.global();
     let scroll_step = (region.local.height * 0.3).clamp(40., 300.) as i32;
 
+    let mut probe_prev: Option<(u128, Frame)> = None;
     let mut failed_grabs = 0u32;
     let mut calm_frames = 0u32;
     let mut waited = false;
@@ -959,7 +960,23 @@ fn run_capture(
             continue;
         };
         failed_grabs = 0;
+        let dump_dir = std::env::var_os("CAP_GPUI_SCROLL_DUMP");
+        let kept = dump_dir.as_ref().map(|_| frame.clone());
         let step = stitcher.push(frame);
+        if let (Some(dir), Some(kept)) = (dump_dir.as_ref(), kept) {
+            let at = timings.started.map_or(0, |started| started.elapsed().as_millis());
+            if step == Step::Lost {
+                let dir = std::path::PathBuf::from(dir);
+                let _ = std::fs::create_dir_all(&dir);
+                if let Some((prev_at, prev)) = probe_prev.take() {
+                    let _ = image::RgbaImage::from_raw(prev.width, prev.height, prev.rgba)
+                        .map(|im| im.save(dir.join(format!("before-{prev_at}.png"))));
+                }
+                let _ = image::RgbaImage::from_raw(kept.width, kept.height, kept.rgba.clone())
+                    .map(|im| im.save(dir.join(format!("lost-{at}.png"))));
+            }
+            probe_prev = Some((at, kept));
+        }
         let stitched = tick.elapsed().saturating_sub(grabbed);
         if let Some(trace) = trace.as_mut() {
             use std::io::Write as _;
