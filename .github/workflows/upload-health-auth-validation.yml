@@ -1,6 +1,8 @@
 name: Upload Health Auth Integration Validation
 
 on:
+  push:
+    branches: [validation/gpui-upload-auth-73]
   workflow_dispatch:
 
 permissions:
