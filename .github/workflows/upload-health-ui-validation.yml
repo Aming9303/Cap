@@ -58,6 +58,23 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class CapWindowSnapshot {
+            public delegate bool EnumWindow(IntPtr h, IntPtr p);
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindow callback, IntPtr p);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int command);
+            public static IntPtr FindOwned(uint targetPid) {
+              IntPtr found = IntPtr.Zero;
+              EnumWindows((h, p) => {
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                Rect r;
+                if (pid == targetPid && GetWindowRect(h, out r) && r.Right-r.Left >= 300 && r.Bottom-r.Top >= 300) {
+                  found = h;
+                  return false;
+                }
+                return true;
+              }, IntPtr.Zero);
+              return found;
+            }
             [StructLayout(LayoutKind.Sequential)]
             public struct Rect { public int Left, Top, Right, Bottom; }
             [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
@@ -71,9 +88,10 @@ jobs:
               Start-Sleep -Milliseconds 500
               $process.Refresh()
               if ($process.HasExited) { throw "Desktop exited before capture: $($process.ExitCode)" }
-              $handle = $process.MainWindowHandle
+              $handle = [CapWindowSnapshot]::FindOwned([uint32]$process.Id)
             } while ($handle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
             if ($handle -eq [IntPtr]::Zero) { throw "Owned desktop window did not appear" }
+            [void][CapWindowSnapshot]::ShowWindow($handle, 4)
             Start-Sleep -Seconds 8
             [uint32]$ownerPid = 0
             [void][CapWindowSnapshot]::GetWindowThreadProcessId($handle, [ref]$ownerPid)
@@ -94,6 +112,14 @@ jobs:
           } finally {
             $process.Refresh()
             if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+            if (!(Test-Path -LiteralPath $png)) {
+              foreach ($name in @('cap-ui-stdout.txt', 'cap-ui-stderr.txt')) {
+                $log = Join-Path $env:RUNNER_TEMP $name
+                if (Test-Path -LiteralPath $log) {
+                  Get-Content -LiteralPath $log -Tail 80 | Select-String -Pattern 'snapshot|capture failed|window|DirectX|panic|ERROR' | Select-Object -Last 20
+                }
+              }
+            }
           }
           if (!(Test-Path -LiteralPath $png)) {
             foreach ($name in @('cap-ui-stdout.txt', 'cap-ui-stderr.txt')) {
