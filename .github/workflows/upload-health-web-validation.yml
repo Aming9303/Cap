@@ -1,0 +1,34 @@
+name: Upload Health Repository Web Validation
+
+on:
+  push:
+    branches: [validation/gpui-upload-web-73]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Install locked workspace dependencies without scripts
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Check changed Web formatting
+        run: bunx --no-install biome check 'apps/web/app/api/desktop/[...route]/root.ts' 'apps/web/app/api/desktop/[...route]/upload-health-api.ts' apps/web/lib/rate-limit.ts apps/web/__tests__/unit/desktop-upload-health-api.test.ts apps/web/__tests__/unit/desktop-upload-health-rate-limit.test.ts
+      - name: Test bounded stream helper
+        working-directory: apps/web
+        run: bun test __tests__/unit/desktop-upload-health.test.ts
+      - name: Test HttpApi and quota with repository dependencies
+        working-directory: apps/web
+        run: bun run test __tests__/unit/desktop-upload-health-api.test.ts __tests__/unit/desktop-upload-health-rate-limit.test.ts
