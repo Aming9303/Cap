@@ -1,8 +1,6 @@
 name: Upload Health Native UI Validation
 
 on:
-  push:
-    branches: [validation/gpui-upload-ui-73]
   workflow_dispatch:
 
 permissions:
@@ -57,7 +55,15 @@ jobs:
           $process = Start-Process -FilePath $binary -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'cap-ui-stdout.txt') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'cap-ui-stderr.txt')
           if (!$process.WaitForExit(90000)) { Stop-Process -Id $process.Id -Force; throw "Desktop snapshot timed out" }
           if ($process.ExitCode -ne 0) { throw "Desktop snapshot exited $($process.ExitCode)" }
-          if (!(Test-Path -LiteralPath $png)) { throw "No native window snapshot produced" }
+          if (!(Test-Path -LiteralPath $png)) {
+            foreach ($name in @('cap-ui-stdout.txt', 'cap-ui-stderr.txt')) {
+              $log = Join-Path $env:RUNNER_TEMP $name
+              if (Test-Path -LiteralPath $log) {
+                Get-Content -LiteralPath $log -Tail 80 | Select-String -Pattern 'snapshot|capture failed|no onboarding window|DirectX|panic|ERROR' | Select-Object -Last 20
+              }
+            }
+            throw "No native window snapshot produced; inspect isolated application diagnostics above"
+          }
           Add-Type -AssemblyName System.Drawing
           $bitmap = [System.Drawing.Bitmap]::new($png)
           try {
