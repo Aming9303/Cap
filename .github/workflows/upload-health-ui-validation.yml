@@ -46,15 +46,55 @@ jobs:
           $env:CAP_GPUI_APP_DATA_DIR = $profile
           $env:CAP_GPUI_NO_TRAY = '1'
           $env:CAP_GPUI_NO_MENUS = '1'
-          $env:CAP_GPUI_SNAPSHOT_WINDOW = 'main'
           $png = Join-Path $evidence 'main.png'
-          $env:CAP_GPUI_SNAPSHOT = "$png,8000"
+          Remove-Item Env:CAP_GPUI_SNAPSHOT -ErrorAction SilentlyContinue
+          Remove-Item Env:CAP_GPUI_SNAPSHOT_WINDOW -ErrorAction SilentlyContinue
           $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:PATH"
           $binary = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop-gpui\target\x86_64-pc-windows-msvc\debug\cap-gpui.exe'
           if (!(Test-Path -LiteralPath $binary)) { throw "Desktop executable missing" }
           $process = Start-Process -FilePath $binary -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'cap-ui-stdout.txt') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'cap-ui-stderr.txt')
-          if (!$process.WaitForExit(90000)) { Stop-Process -Id $process.Id -Force; throw "Desktop snapshot timed out" }
-          if ($process.ExitCode -ne 0) { throw "Desktop snapshot exited $($process.ExitCode)" }
+          Add-Type -AssemblyName System.Drawing
+          Add-Type @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class CapWindowSnapshot {
+            [StructLayout(LayoutKind.Sequential)]
+            public struct Rect { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
+          }
+          '@
+          try {
+            $deadline = [DateTime]::UtcNow.AddSeconds(60)
+            do {
+              Start-Sleep -Milliseconds 500
+              $process.Refresh()
+              if ($process.HasExited) { throw "Desktop exited before capture: $($process.ExitCode)" }
+              $handle = $process.MainWindowHandle
+            } while ($handle -eq [IntPtr]::Zero -and [DateTime]::UtcNow -lt $deadline)
+            if ($handle -eq [IntPtr]::Zero) { throw "Owned desktop window did not appear" }
+            Start-Sleep -Seconds 8
+            [uint32]$ownerPid = 0
+            [void][CapWindowSnapshot]::GetWindowThreadProcessId($handle, [ref]$ownerPid)
+            if ($ownerPid -ne $process.Id) { throw "Refusing to capture a window not owned by the isolated process" }
+            $rect = [CapWindowSnapshot+Rect]::new()
+            if (![CapWindowSnapshot]::GetWindowRect($handle, [ref]$rect)) { throw "Owned window bounds unavailable" }
+            $capture = [System.Drawing.Bitmap]::new($rect.Right - $rect.Left, $rect.Bottom - $rect.Top)
+            try {
+              $graphics = [System.Drawing.Graphics]::FromImage($capture)
+              try {
+                $dc = $graphics.GetHdc()
+                try {
+                  if (![CapWindowSnapshot]::PrintWindow($handle, $dc, 2)) { throw "Owned-window PrintWindow failed" }
+                } finally { $graphics.ReleaseHdc($dc) }
+              } finally { $graphics.Dispose() }
+              $capture.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+            } finally { $capture.Dispose() }
+          } finally {
+            $process.Refresh()
+            if (!$process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
           if (!(Test-Path -LiteralPath $png)) {
             foreach ($name in @('cap-ui-stdout.txt', 'cap-ui-stderr.txt')) {
               $log = Join-Path $env:RUNNER_TEMP $name
@@ -64,7 +104,6 @@ jobs:
             }
             throw "No native window snapshot produced; inspect isolated application diagnostics above"
           }
-          Add-Type -AssemblyName System.Drawing
           $bitmap = [System.Drawing.Bitmap]::new($png)
           try {
             if ($bitmap.Width -lt 300 -or $bitmap.Height -lt 300) { throw "Snapshot too small" }
