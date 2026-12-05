@@ -1,0 +1,77 @@
+name: Upload Health Native UI Validation
+
+on:
+  push:
+    branches: [validation/gpui-upload-ui-73]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      RUST_TARGET_TRIPLE: x86_64-pc-windows-msvc
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: dtolnay/rust-toolchain@1.95.0
+      - name: Configure long paths
+        run: git config --global core.longpaths true
+      - name: Prepare native dependencies
+        run: node scripts/setup.js
+      - name: Prepare pinned GPUI
+        shell: bash
+        run: ./scripts/prepare-gpui-dependency.sh
+      - name: Build actual desktop executable
+        env:
+          LIBCLANG_PATH: C:\Program Files\LLVM\bin
+        run: |
+          if (!(Test-Path -LiteralPath "$env:LIBCLANG_PATH\libclang.dll")) { throw "Standalone libclang missing" }
+          cargo build --locked --manifest-path apps/desktop-gpui/Cargo.toml --target x86_64-pc-windows-msvc --bin cap-gpui
+          if ($LASTEXITCODE -ne 0) { throw "Native desktop build failed" }
+      - name: Snapshot actual signed-out Instant window with isolated profile
+        run: |
+          $profile = Join-Path $env:RUNNER_TEMP 'upload-health-ui-profile'
+          $evidence = Join-Path $env:GITHUB_WORKSPACE 'upload-health-ui'
+          New-Item -ItemType Directory -Path $profile,$evidence -Force | Out-Null
+          @{ general_settings = @{ hasCompletedStartup = $true; hasCompletedOnboarding = $true; serverUrl = 'http://127.0.0.1:9'; uiLanguage = 'en'; theme = 'light' }; recording_settings = @{ mode = 'instant' } } | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $profile 'store')
+          $env:CAP_GPUI_APP_DATA_DIR = $profile
+          $env:CAP_GPUI_NO_TRAY = '1'
+          $env:CAP_GPUI_NO_MENUS = '1'
+          $env:CAP_GPUI_SNAPSHOT_WINDOW = 'main'
+          $png = Join-Path $evidence 'main.png'
+          $env:CAP_GPUI_SNAPSHOT = "$png,8000"
+          $env:PATH = "$env:GITHUB_WORKSPACE\target\debug;$env:PATH"
+          $binary = Join-Path $env:GITHUB_WORKSPACE 'apps\desktop-gpui\target\x86_64-pc-windows-msvc\debug\cap-gpui.exe'
+          if (!(Test-Path -LiteralPath $binary)) { throw "Desktop executable missing" }
+          $process = Start-Process -FilePath $binary -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'cap-ui-stdout.txt') -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'cap-ui-stderr.txt')
+          if (!$process.WaitForExit(90000)) { Stop-Process -Id $process.Id -Force; throw "Desktop snapshot timed out" }
+          if ($process.ExitCode -ne 0) { throw "Desktop snapshot exited $($process.ExitCode)" }
+          if (!(Test-Path -LiteralPath $png)) { throw "No native window snapshot produced" }
+          Add-Type -AssemblyName System.Drawing
+          $bitmap = [System.Drawing.Bitmap]::new($png)
+          try {
+            if ($bitmap.Width -lt 300 -or $bitmap.Height -lt 300) { throw "Snapshot too small" }
+            $colors = [System.Collections.Generic.HashSet[int]]::new()
+            for ($y = 0; $y -lt $bitmap.Height; $y += 3) {
+              for ($x = 0; $x -lt $bitmap.Width; $x += 3) { [void]$colors.Add($bitmap.GetPixel($x,$y).ToArgb()) }
+            }
+            if ($colors.Count -lt 30) { throw "Snapshot appears blank" }
+            Write-Output "Native window PNG: $($bitmap.Width)x$($bitmap.Height), sampled colors=$($colors.Count). Signed-out startup/unknown-state only; not authenticated probe or recording proof."
+          } finally { $bitmap.Dispose() }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upload-health-native-ui
+          path: upload-health-ui/main.png
+          if-no-files-found: error
+          retention-days: 7
