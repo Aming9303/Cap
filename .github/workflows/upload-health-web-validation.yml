@@ -31,4 +31,4 @@ jobs:
         run: bun test __tests__/unit/desktop-upload-health.test.ts
       - name: Test HttpApi and quota with repository dependencies
         working-directory: apps/web
-        run: bun run test __tests__/unit/desktop-upload-health-api.test.ts __tests__/unit/desktop-upload-health-rate-limit.test.ts
+        run: bun run test __tests__/unit/desktop-upload-health-api.test.ts __tests__/unit/desktop-upload-health-rate-limit.test.ts __tests__/unit/desktop-logs-route.test.ts __tests__/unit/desktop-subscribe-route.test.ts
